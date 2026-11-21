@@ -29,7 +29,7 @@ class RegisterSchema(Schema):
             "invalid": "Password must be at least 8 characters"
         }
     )
-    
+
     @validates("phone")
     def validate_phone(self, value, **kwargs):
         """Validasi format phone number (harus angka)"""
@@ -49,9 +49,35 @@ class LoginSchema(Schema):
     )
 
 
+class UpdateProfileSchema(Schema):
+    """Schema untuk pembaruan profil pengguna sendiri (PUT /api/auth/me)"""
+    name = fields.String(
+        required=False,
+        validate=validate.Length(min=2, max=120),
+    )
+    phone = fields.String(
+        required=False,
+        allow_none=True,
+        validate=validate.Length(min=10, max=20),
+    )
+
+    @validates("name")
+    def validate_name(self, value, **kwargs):
+        if value is not None and len(value.strip()) < 2:
+            raise ValidationError("Name must be at least 2 characters")
+
+    @validates("phone")
+    def validate_phone(self, value, **kwargs):
+        if value is None:
+            return
+        cleaned = value.strip()
+        if not cleaned.replace("+", "").replace("-", "").replace(" ", "").isdigit():
+            raise ValidationError("Phone number must contain only numbers")
+
+
 class RefreshTokenSchema(Schema):
     """Schema untuk refresh token (optional, kalau mau validasi refresh token di body)"""
-    pass  # refresh token biasanya di-handle otomatis oleh @jwt_required(refresh=True)
+    pass
 
 
 class VerifyEmailSchema(Schema):

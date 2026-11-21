@@ -21,6 +21,13 @@ class CheckoutSchema(Schema):
     # Optional: email penerima tiket (kalau beda dengan buyer_email)
     recipient_email = fields.Email(required=False, allow_none=True)
 
+    # Preferensi metode pembayaran dari Frontend (enum ketat)
+    payment_method = fields.Str(
+        required=False,
+        allow_none=True,
+        validate=validate.OneOf(["transfer_bank", "virtual_account", "qris"])
+    )
+
 
 class BookingDetailSchema(Schema):
     """Schema untuk get booking detail"""

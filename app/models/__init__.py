@@ -12,6 +12,7 @@ from app.models.ticket_phase import TicketPhase
 from app.models.booking import Booking
 from app.models.ticket import Ticket
 from app.models.transaction import Transaction
+from app.models.revoked_token import RevokedToken
 
 __all__ = [
     "User",
@@ -23,4 +24,5 @@ __all__ = [
     "Booking",
     "Ticket",
     "Transaction",
+    "RevokedToken",
 ]

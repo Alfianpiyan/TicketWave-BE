@@ -4,6 +4,7 @@ Status: pending_payment -> paid / cancelled / expired
 """
 
 from datetime import datetime, timedelta
+from decimal import Decimal
 from app.config.extensions import db
 
 
@@ -28,7 +29,7 @@ class Booking(db.Model):
     # Quantity & Pricing (frozen saat checkout)
     quantity = db.Column(db.Integer, nullable=False)
     unit_price = db.Column(db.Integer, nullable=False)  # harga per tiket (sudah termasuk diskon)
-    discount_percent = db.Column(db.Integer, default=0)  # diskon yang didapat
+    discount_percent = db.Column(db.Numeric(5, 2), nullable=False, default=Decimal("0.00"))  # dukung persentase pecahan
     total_price = db.Column(db.Integer, nullable=False)  # unit_price * quantity
     
     # Buyer Info
@@ -70,7 +71,7 @@ class Booking(db.Model):
             "ticket_phase_id": self.ticket_phase_id,
             "quantity": self.quantity,
             "unit_price": self.unit_price,
-            "discount_percent": self.discount_percent,
+            "discount_percent": float(self.discount_percent) if self.discount_percent is not None else 0.0,
             "total_price": self.total_price,
             "buyer_name": self.buyer_name,
             "buyer_email": self.buyer_email,
@@ -87,19 +88,43 @@ class Booking(db.Model):
         return datetime.utcnow() > self.expired_at and self.status == "pending_payment"
     
     def mark_as_paid(self, payment_method=None):
-        """Mark booking sebagai paid"""
+        """Mark booking sebagai paid dan aktifkan tiket pending."""
         self.status = "paid"
         self.paid_at = datetime.utcnow()
         if payment_method:
             self.payment_method = payment_method
+        for ticket in self.tickets:
+            if ticket.status == "pending":
+                ticket.status = "valid"
     
     def cancel(self):
         """Cancel booking & return stock"""
         if self.status != "pending_payment":
             raise ValueError("Can only cancel pending bookings")
+        if self.is_expired():
+            raise ValueError("Cannot cancel an expired booking")
         
         self.status = "cancelled"
         
+        # Invalidate seluruh tiket pada booking yang dibatalkan
+        for ticket in self.tickets:
+            ticket.status = "cancelled"
+        
         # Return stock
         ticket_type = self.ticket_type
-        ticket_type.sold_count -= self.quantity
+        if ticket_type:
+            ticket_type.sold_count = max(0, ticket_type.sold_count - self.quantity)
+
+    def expire(self):
+        """Mark booking sebagai expired & return stock"""
+        if self.status != "pending_payment":
+            return
+        
+        self.status = "expired"
+        
+        for ticket in self.tickets:
+            ticket.status = "cancelled"
+        
+        ticket_type = self.ticket_type
+        if ticket_type:
+            ticket_type.sold_count = max(0, ticket_type.sold_count - self.quantity)

@@ -26,8 +26,8 @@ class Ticket(db.Model):
     status = db.Column(
         db.String(20), 
         nullable=False, 
-        default="valid"
-    )  # valid, used, cancelled
+        default="pending"
+    )  # pending, valid, used, cancelled
     
     # Check-in Info
     checked_in_at = db.Column(db.DateTime, nullable=True)
@@ -39,12 +39,12 @@ class Ticket(db.Model):
     booking = db.relationship("Booking", back_populates="tickets")
     checker = db.relationship("User", foreign_keys=[checked_in_by])
     
-    def to_dict(self):
+    def to_dict(self, include_qr=True):
         return {
             "id": self.id,
             "booking_id": self.booking_id,
             "ticket_code": self.ticket_code,
-            "qr_token": self.qr_token,
+            "qr_token": self.qr_token if include_qr else None,
             "status": self.status,
             "checked_in_at": self.checked_in_at.isoformat() if self.checked_in_at else None,
             "checked_in_by": self.checked_in_by,

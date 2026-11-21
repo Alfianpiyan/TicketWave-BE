@@ -63,6 +63,7 @@ class EventCreateSchema(Schema):
     artist_name = fields.String(validate=validate.Length(min=2, max=200))
     event_date = fields.Date()
     event_time = fields.Time()
+    event_end_time = fields.Time(required=False, allow_none=True)
 
     # Field khusus festival
     days_count = fields.Integer(validate=validate.Range(min=1, max=10))
@@ -83,6 +84,8 @@ class EventCreateSchema(Schema):
                 raise ValidationError("event_date wajib diisi untuk event single", field_name="event_date")
             if not data.get("event_time"):
                 raise ValidationError("event_time wajib diisi untuk event single", field_name="event_time")
+            if data.get("event_end_time") and data.get("event_time") and data["event_end_time"] <= data["event_time"]:
+                raise ValidationError("event_end_time harus setelah event_time", field_name="event_end_time")
 
         elif event_type == "festival":
             # Validasi field wajib untuk festival
@@ -115,6 +118,7 @@ class EventUpdateSchema(Schema):
     artist_name = fields.String(validate=validate.Length(min=2, max=200))
     event_date = fields.Date()
     event_time = fields.Time()
+    event_end_time = fields.Time(required=False, allow_none=True)
 
     # Field festival
     days_count = fields.Integer(validate=validate.Range(min=1, max=10))
@@ -126,6 +130,11 @@ class EventUpdateSchema(Schema):
             "ongoing", "finished", "archived"
         ])
     )
+
+    @validates_schema
+    def validate_update_times(self, data, **kwargs):
+        if data.get("event_end_time") and data.get("event_time") and data["event_end_time"] <= data["event_time"]:
+            raise ValidationError("event_end_time harus setelah event_time", field_name="event_end_time")
 
 
 class EventStatusUpdateSchema(Schema):

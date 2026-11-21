@@ -40,13 +40,13 @@ def role_required(allowed_roles):
             user = User.query.get(int(current_user_id))
             
             if not user:
-                return error_response("User not found", 404)
+                return error_response("User not found", status_code=404)
             
             # cek apakah role user ada di allowed_roles
             if user.role not in roles:
                 return error_response(
                     f"Access forbidden. Required role: {', '.join(roles)}",
-                    403
+                    status_code=403
                 )
             
             # inject user ke kwargs biar bisa dipake di route function
@@ -77,12 +77,12 @@ def email_verified_required(fn):
         user = User.query.get(int(current_user_id))  # convert to int
         
         if not user:
-            return error_response("User not found", 404)
+            return error_response("User not found", status_code=404)
         
         if not user.email_verified:
             return error_response(
                 "Email verification required. Please check your email and verify your account.",
-                403
+                status_code=403
             )
         
         return fn(*args, **kwargs)

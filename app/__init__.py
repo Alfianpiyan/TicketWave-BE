@@ -2,11 +2,12 @@ import os
 from flask import Flask
 from dotenv import load_dotenv
 
+load_dotenv()
+
 from app.config.config import config_by_name
 from app.config.extensions import db, migrate, cors, jwt, bcrypt
 from app.config.cloudinary_config import init_cloudinary
-
-load_dotenv()
+from app.utils.responses import error_response
 
 
 def create_app(env=None):
@@ -22,6 +23,23 @@ def create_app(env=None):
     jwt.init_app(app)
     bcrypt.init_app(app)
     init_cloudinary(app)
+
+    # --- JWT blocklist loader untuk revokasi sesi server-side ---
+    @jwt.token_in_blocklist_loader
+    def check_if_token_revoked(jwt_header, jwt_payload):
+        from app.models.revoked_token import RevokedToken
+
+        jti = jwt_payload.get("jti")
+        if not jti:
+            return True
+        return db.session.query(RevokedToken.id).filter_by(jti=jti).first() is not None
+
+    @jwt.revoked_token_loader
+    def revoked_token_callback(jwt_header, jwt_payload):
+        return error_response(
+            "Sesi telah berakhir atau dicabut. Silakan login kembali.",
+            status_code=401,
+        )
 
     # --- import models (wajib sebelum migrate detect tabel) ---
     with app.app_context():
@@ -55,6 +73,7 @@ def register_blueprints(app):
     from app.modules.admin.ticket_phase_routes import ticket_phase_bp
     from app.modules.public.event_routes import public_event_bp
     from app.modules.ticket.checkout_routes import checkout_bp
+    from app.modules.officer.scan_routes import scan_bp
 
     app.register_blueprint(auth_bp, url_prefix="/api/auth")
     app.register_blueprint(agency_bp, url_prefix="/api/agencies")
@@ -62,9 +81,8 @@ def register_blueprints(app):
     app.register_blueprint(ticket_phase_bp, url_prefix="/api")
     app.register_blueprint(public_event_bp, url_prefix="/api/public/events")
     app.register_blueprint(checkout_bp, url_prefix="/api/checkout")
+    app.register_blueprint(scan_bp, url_prefix="/api/scan")
 
     # blueprint lain nyusul pas modulnya udah dikerjain, pola sama (resource-based):
     # from app.modules.officer.kasir_routes import kasir_bp
     # app.register_blueprint(kasir_bp, url_prefix="/api/kasir")
-    # from app.modules.officer.scan_routes import scan_bp
-    # app.register_blueprint(scan_bp, url_prefix="/api/scan")

@@ -21,7 +21,7 @@ from app.modules.admin.event_schema import (
     event_status_schema,
 )
 from app.utils.responses import success_response, error_response
-from app.utils.upload_service import upload_image, delete_image, UploadError
+from app.utils.upload_service import upload_image, delete_image, UploadError, UploadGatewayError
 from app.utils.decorators import role_required
 
 event_bp = Blueprint("event", __name__)
@@ -64,6 +64,7 @@ def create_event(current_user):
         event.artist_name = data["artist_name"]
         event.event_date = data["event_date"]
         event.event_time = data["event_time"]
+        event.event_end_time = data.get("event_end_time")
 
     # Field khusus festival
     if data["event_type"] == "festival":
@@ -215,6 +216,20 @@ def update_event(event_id, current_user):
     if not data:
         return error_response("Tidak ada data yang diubah", status_code=400)
 
+    effective_start = data.get("event_time", event.event_time)
+    effective_end = data.get("event_end_time", event.event_end_time)
+    if (
+        event.event_type == "single"
+        and effective_end is not None
+        and effective_start is not None
+        and effective_end <= effective_start
+    ):
+        return error_response(
+            "Data tidak valid",
+            errors={"event_end_time": ["event_end_time harus setelah event_time"]},
+            status_code=422,
+        )
+
     # Update field yang ada
     for field, value in data.items():
         setattr(event, field, value)
@@ -240,13 +255,12 @@ def upload_event_poster(event_id, current_user):
         result = upload_image(file, folder="ticketwave/events/poster")
     except UploadError as err:
         return error_response(str(err), status_code=422)
+    except UploadGatewayError as err:
+        return error_response(str(err), status_code=503)
 
     # Hapus poster lama kalau ada
     if event.poster_url:
-        try:
-            delete_image(event.poster_url)
-        except:
-            pass  # ignore error kalau gagal hapus
+        delete_image(event.poster_url)
 
     event.poster_url = result["url"]
     db.session.commit()
@@ -270,13 +284,12 @@ def upload_event_banner(event_id, current_user):
         result = upload_image(file, folder="ticketwave/events/banner")
     except UploadError as err:
         return error_response(str(err), status_code=422)
+    except UploadGatewayError as err:
+        return error_response(str(err), status_code=503)
 
     # Hapus banner lama kalau ada
     if event.banner_url:
-        try:
-            delete_image(event.banner_url)
-        except:
-            pass
+        delete_image(event.banner_url)
 
     event.banner_url = result["url"]
     db.session.commit()

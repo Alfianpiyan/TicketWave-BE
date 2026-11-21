@@ -1,11 +1,47 @@
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from app.config.extensions import db
+
+WIB_TZ = timezone(timedelta(hours=7))
+
+
+def is_event_ended(event, now_wib=None):
+    """
+    Cek apakah acara sudah selesai dan tiket tidak boleh dipakai check-in lagi.
+    Aturan resmi:
+    1. Status 'finished' atau 'archived' -> selesai.
+    2. Event 'single' dengan event_date:
+       - Jika event_end_time tersedia, selesai bila waktu WIB saat ini > combine(event_date, event_end_time).
+       - Jika event_end_time tidak diisi, selesai hanya bila tanggal WIB saat ini > event_date.
+    3. Event 'festival' tanpa jadwal selesai mengikuti status 'finished' / 'archived'.
+    """
+    if event is None:
+        return False, None
+
+    if event.status in ("finished", "archived"):
+        return True, f"Acara telah berstatus {event.status}."
+
+    if now_wib is None:
+        now_wib = datetime.now(timezone.utc).astimezone(WIB_TZ)
+    elif now_wib.tzinfo is None:
+        now_wib = now_wib.replace(tzinfo=WIB_TZ)
+    else:
+        now_wib = now_wib.astimezone(WIB_TZ)
+
+    if event.event_type == "single" and event.event_date:
+        if event.event_end_time:
+            end_dt = datetime.combine(event.event_date, event.event_end_time, tzinfo=WIB_TZ)
+            if now_wib > end_dt:
+                return True, f"Waktu selesai acara ({event.event_date.isoformat()} {event.event_end_time.strftime('%H:%M')} WIB) telah berlalu."
+        elif now_wib.date() > event.event_date:
+            return True, f"Tanggal pelaksanaan acara ({event.event_date.isoformat()}) telah berakhir."
+
+    return False, None
 
 
 class Event(db.Model):
     """
     event_type: single | festival
-    - single  -> pakai field artist_name, event_date, event_time
+    - single  -> pakai field artist_name, event_date, event_time, event_end_time (opsional)
     - festival -> pakai days_count, detail artis per hari ada di FestivalArtist
 
     status mengikuti alur:
@@ -30,7 +66,8 @@ class Event(db.Model):
     description = db.Column(db.Text, nullable=True)
 
     event_date = db.Column(db.Date, nullable=True)   # dipakai kalau single
-    event_time = db.Column(db.Time, nullable=True)    # dipakai kalau single
+    event_time = db.Column(db.Time, nullable=True)    # jam mulai kalau single
+    event_end_time = db.Column(db.Time, nullable=True)  # jam selesai resmi kalau single
     days_count = db.Column(db.Integer, nullable=True)  # dipakai kalau festival
 
     status = db.Column(db.String(20), nullable=False, default="draft")
@@ -56,8 +93,10 @@ class Event(db.Model):
             "description": self.description,
             "event_date": self.event_date.isoformat() if self.event_date else None,
             "event_time": self.event_time.isoformat() if self.event_time else None,
+            "event_end_time": self.event_end_time.isoformat() if self.event_end_time else None,
             "days_count": self.days_count,
             "status": self.status,
+            "is_event_ended": is_event_ended(self)[0],
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
         if include_artists:

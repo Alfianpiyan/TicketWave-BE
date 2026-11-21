@@ -14,7 +14,7 @@ from app.config.extensions import db
 from app.models.agency import Agency
 from app.modules.admin.schema import agency_create_schema, agency_update_schema
 from app.utils.responses import success_response, error_response
-from app.utils.upload_service import upload_image, delete_image, UploadError
+from app.utils.upload_service import upload_image, delete_image, UploadError, UploadGatewayError
 from app.utils.decorators import role_required
 
 agency_bp = Blueprint("agency", __name__)
@@ -130,6 +130,11 @@ def upload_agency_logo(agency_id, current_user):
         result = upload_image(file, folder="ticketwave/agencies/logo")
     except UploadError as err:
         return error_response(str(err), status_code=422)
+    except UploadGatewayError as err:
+        return error_response(str(err), status_code=503)
+
+    if agency.logo_url:
+        delete_image(agency.logo_url)
 
     agency.logo_url = result["url"]
     db.session.commit()

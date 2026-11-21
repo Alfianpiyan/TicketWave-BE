@@ -70,14 +70,14 @@ def list_public_events():
             date_from_obj = datetime.strptime(date_from, "%Y-%m-%d").date()
             query = query.filter(Event.event_date >= date_from_obj)
         except ValueError:
-            return error_response("Invalid date_from format. Use YYYY-MM-DD", 400)
+            return error_response("Invalid date_from format. Use YYYY-MM-DD", status_code=400)
     
     if date_to:
         try:
             date_to_obj = datetime.strptime(date_to, "%Y-%m-%d").date()
             query = query.filter(Event.event_date <= date_to_obj)
         except ValueError:
-            return error_response("Invalid date_to format. Use YYYY-MM-DD", 400)
+            return error_response("Invalid date_to format. Use YYYY-MM-DD", status_code=400)
     
     # Paginate
     pagination = query.paginate(page=page, per_page=per_page, error_out=False)
@@ -85,16 +85,15 @@ def list_public_events():
     # Format response
     items = []
     for event in pagination.items:
-        # Get cheapest ticket untuk display harga mulai dari
-        cheapest_ticket = TicketType.query.filter_by(event_id=event.id).order_by(TicketType.base_price.asc()).first()
-        
-        price_from = None
-        if cheapest_ticket:
-            active_phase = get_active_phase(cheapest_ticket.id)
-            if active_phase:
-                price_from = calculate_final_price(float(cheapest_ticket.base_price), active_phase.discount_percent)
-            else:
-                price_from = float(cheapest_ticket.base_price)
+        # Hitung harga termurah setelah fase diskon aktif dari seluruh kategori tiket event
+        event_tickets = TicketType.query.filter_by(event_id=event.id).all()
+        final_prices = []
+        for tt in event_tickets:
+            calc = calculate_final_price(tt.id)
+            if calc and calc.get("final_price") is not None:
+                final_prices.append(calc["final_price"])
+
+        price_from = min(final_prices) if final_prices else None
         
         items.append({
             **event.to_dict(),
@@ -123,11 +122,11 @@ def get_public_event_detail(event_id):
     event = Event.query.get(event_id)
     
     if not event:
-        return error_response("Event not found", 404)
+        return error_response("Event not found", status_code=404)
     
     # Hanya show event yang on_sale
     if event.status != "on_sale":
-        return error_response("Event is not available for sale", 403)
+        return error_response("Event is not available for sale", status_code=403)
     
     # Get agency info
     agency = Agency.query.get(event.agency_id) if event.agency_id else None
@@ -135,7 +134,12 @@ def get_public_event_detail(event_id):
     # Get festival lineup kalau event_type = festival
     lineup = []
     if event.event_type == "festival":
-        festival_artists = FestivalArtist.query.filter_by(event_id=event.id).order_by(FestivalArtist.day.asc()).all()
+        festival_artists = (
+            FestivalArtist.query
+            .filter_by(event_id=event.id)
+            .order_by(FestivalArtist.day_number.asc())
+            .all()
+        )
         lineup = [fa.to_dict() for fa in festival_artists]
     
     # Get ticket types dengan harga aktif
@@ -144,22 +148,28 @@ def get_public_event_detail(event_id):
     ticket_types_data = []
     for tt in ticket_types:
         active_phase = get_active_phase(tt.id)
-        
+        calc = calculate_final_price(tt.id)
+
         if active_phase:
-            final_price = calculate_final_price(float(tt.base_price), active_phase.discount_percent)
+            final_price = calc["final_price"] if calc else float(tt.base_price)
+            discount_amount = calc["discount_amount"] if calc else 0
             phase_info = {
+                "id": active_phase.id,
                 "phase_name": active_phase.phase_name,
-                "discount_percent": active_phase.discount_percent,
-                "end_date": active_phase.end_date.isoformat() if active_phase.end_date else None
+                "discount_percent": float(active_phase.discount_percent) if active_phase.discount_percent is not None else 0.0,
+                "start_date": active_phase.start_date.isoformat() if active_phase.start_date else None,
+                "end_date": active_phase.end_date.isoformat() if active_phase.end_date else None,
             }
         else:
             # Tidak ada phase aktif (semua phase sudah lewat atau belum mulai)
-            final_price = float(tt.base_price)
+            final_price = calc["final_price"] if calc else float(tt.base_price)
+            discount_amount = 0
             phase_info = None
         
         ticket_types_data.append({
             **tt.to_dict(),
             "active_phase": phase_info,
+            "discount_amount": discount_amount,
             "final_price": final_price,
             "stock_available": tt.quota - tt.sold_count  # stock tersisa
         })
