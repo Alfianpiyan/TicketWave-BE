@@ -9,14 +9,17 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 import hmac
+import html
+import ipaddress
 import json
+import re
 import secrets
 import socket
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from flask import Blueprint, current_app, request
+from flask import Blueprint, Response, current_app, has_request_context, request
 from flask_jwt_extended import get_jwt_identity, jwt_required, verify_jwt_in_request
 import os
 
@@ -163,17 +166,115 @@ def _get_frontend_base_url():
     return "http://localhost:3000"
 
 
-def create_midtrans_snap_transaction(booking, event, ticket_type, preferred_method=None):
+def _is_private_or_local_host(hostname):
+    host = (hostname or "").strip().lower()
+    if not host:
+        return False
+    if host in ("localhost", "127.0.0.1", "::1", "10.0.2.2"):
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        return ip_obj.is_private or ip_obj.is_loopback
+    except ValueError:
+        return False
+
+
+def _is_allowed_callback_http_url(raw_url):
+    if not isinstance(raw_url, str):
+        return False
+    cleaned = raw_url.strip()
+    if not cleaned or len(cleaned) > 512 or any(ch.isspace() for ch in cleaned):
+        return False
+    parsed = urllib.parse.urlparse(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return False
+    frontend_host = (urllib.parse.urlparse(_get_frontend_base_url()).hostname or "").strip().lower()
+    if frontend_host and host == frontend_host:
+        return True
+    if _is_private_or_local_host(host):
+        return True
+    return False
+
+
+def _is_allowed_mobile_deep_link(raw_url):
+    if not isinstance(raw_url, str):
+        return False
+    cleaned = raw_url.strip()
+    if not cleaned or len(cleaned) > 512 or any(ch.isspace() for ch in cleaned):
+        return False
+    parsed = urllib.parse.urlparse(cleaned)
+    scheme = (parsed.scheme or "").lower()
+    if scheme == "ticketwavemobile":
+        return bool(parsed.netloc or parsed.path)
+    if scheme in ("exp", "exps"):
+        host = (parsed.hostname or "").strip().lower()
+        if _is_private_or_local_host(host):
+            return True
+        if host.endswith(".exp.direct") or host.endswith(".expo.direct"):
+            return True
+    return False
+
+
+def _append_query_param(raw_url, key, value):
+    parsed = urllib.parse.urlparse(raw_url)
+    existing = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+    filtered = [(k, v) for (k, v) in existing if k != key]
+    filtered.append((key, value))
+    new_query = urllib.parse.urlencode(filtered)
+    return urllib.parse.urlunparse(parsed._replace(query=new_query))
+
+
+def _resolve_snap_callback_url(booking_code, raw_return_url=None):
+    """
+    Bentuk URL callback Midtrans Snap yang aman dan terjangkau oleh perangkat klien:
+    - Tanpa return_url (Next.js default): <FRONTEND_URL>/payment/finish?booking_code=...
+    - return_url http/https lokal/whitelisted (mis. Expo Web :8081): langsung ke URL tersebut + booking_code
+    - return_url deep link Mobile (ticketwavemobile:// atau exp://): arahkan lewat bridge
+      <origin-backend-terjangkau>/api/checkout/payment/return agar Midtrans (wajib http/https)
+      tetap dapat dijangkau emulator/HP fisik lalu kembali ke pesanan yang sama di aplikasi.
+    """
+    default_url = (
+        f"{_get_frontend_base_url()}/payment/finish"
+        f"?booking_code={urllib.parse.quote(booking_code, safe='')}"
+    )
+    if not isinstance(raw_return_url, str) or not raw_return_url.strip():
+        return default_url
+
+    cleaned = raw_return_url.strip()
+    if _is_allowed_callback_http_url(cleaned):
+        return _append_query_param(cleaned, "booking_code", booking_code)
+
+    if _is_allowed_mobile_deep_link(cleaned):
+        deep_link_with_code = _append_query_param(cleaned, "booking_code", booking_code)
+        backend_origin = ""
+        if has_request_context() and request.host_url:
+            backend_origin = request.host_url.strip().rstrip("/")
+        if not backend_origin:
+            backend_origin = _get_frontend_base_url()
+        query = urllib.parse.urlencode(
+            {
+                "booking_code": booking_code,
+                "app_url": deep_link_with_code,
+            }
+        )
+        return f"{backend_origin}/api/checkout/payment/return?{query}"
+
+    return default_url
+
+
+def create_midtrans_snap_transaction(
+    booking, event, ticket_type, preferred_method=None, return_url=None
+):
     """
     Buat transaksi Midtrans Snap Sandbox nyata via:
     POST https://app.sandbox.midtrans.com/snap/v1/transactions
     """
     server_key = _get_midtrans_sandbox_server_key()
 
-    callback_url = (
-        f"{_get_frontend_base_url()}/payment/finish"
-        f"?booking_code={urllib.parse.quote(booking.booking_code, safe='')}"
-    )
+    callback_url = _resolve_snap_callback_url(booking.booking_code, raw_return_url=return_url)
 
     item_name = f"{event.name} - {ticket_type.name}"[:50]
     payload = {
@@ -969,6 +1070,7 @@ def create_checkout():
             event=event,
             ticket_type=ticket_type,
             preferred_method=preferred_payment_method,
+            return_url=data.get("return_url"),
         )
         booking.payment_url = snap_result["redirect_url"]
 
@@ -1266,6 +1368,119 @@ def cancel_booking(booking_code):
         )
     except ValueError as e:
         return error_response(str(e), status_code=400)
+
+
+# ---------- MOBILE / DEVICE PAYMENT RETURN BRIDGE (READ-ONLY) ----------
+BOOKING_CODE_PATTERN = re.compile(r"^TKTW-\d{8}-[A-Z0-9]{4,16}$")
+
+
+@checkout_bp.get("/payment/return")
+def payment_return_bridge():
+    """
+    Halaman jembatan callback Midtrans Snap yang terjangkau langsung dari
+    perangkat mobile (Android Emulator 10.0.2.2, HP fisik LAN, maupun Web).
+
+    Bersifat murni read-only: tidak pernah memercayai query string untuk
+    mengubah status booking menjadi paid. Pengembalian status resmi tetap
+    melalui webhook Midtrans atau POST /api/checkout/<booking_code>/sync-payment-status.
+    """
+    raw_code = str(request.args.get("booking_code") or request.args.get("order_id") or "").strip().upper()
+    booking_code = raw_code if BOOKING_CODE_PATTERN.match(raw_code) else ""
+
+    raw_app_url = str(request.args.get("app_url") or "").strip()
+    safe_app_url = ""
+    if raw_app_url and (
+        _is_allowed_mobile_deep_link(raw_app_url) or _is_allowed_callback_http_url(raw_app_url)
+    ):
+        safe_app_url = (
+            _append_query_param(raw_app_url, "booking_code", booking_code)
+            if booking_code
+            else raw_app_url
+        )
+
+    escaped_code = html.escape(booking_code or "-")
+    escaped_href = html.escape(safe_app_url, quote=True) if safe_app_url else ""
+    auto_redirect_script = (
+        f"<script>setTimeout(function(){{window.location.replace({json.dumps(safe_app_url)});}},150);</script>"
+        if safe_app_url
+        else ""
+    )
+    action_button = (
+        f'<a class="btn" href="{escaped_href}">Kembali ke Pesanan di TicketWave</a>'
+        if safe_app_url
+        else ""
+    )
+
+    page_html = f"""<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Kembali ke TicketWave</title>
+  <style>
+    body {{
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #0B0F17;
+      color: #F8FAFC;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding: 24px;
+      box-sizing: border-box;
+    }}
+    .card {{
+      width: 100%;
+      max-width: 420px;
+      background: #111827;
+      border: 1px solid #1F2937;
+      border-radius: 20px;
+      padding: 24px;
+      text-align: center;
+    }}
+    h1 {{ font-size: 20px; margin: 0 0 8px; }}
+    p {{ font-size: 14px; color: #94A3B8; line-height: 1.5; margin: 0 0 16px; }}
+    .code {{
+      display: inline-block;
+      padding: 6px 12px;
+      border-radius: 10px;
+      background: rgba(0, 128, 242, 0.14);
+      color: #38BDF8;
+      font-family: monospace;
+      font-weight: 700;
+      font-size: 14px;
+      margin-bottom: 18px;
+    }}
+    .btn {{
+      display: block;
+      width: 100%;
+      padding: 13px 16px;
+      border-radius: 12px;
+      background: #0080F2;
+      color: #FFFFFF;
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 14px;
+      box-sizing: border-box;
+      margin-bottom: 14px;
+    }}
+    .hint {{ font-size: 12px; color: #64748B; margin: 0; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Kembali ke TicketWave</h1>
+    <p>Sesi halaman Midtrans selesai. Status pembayaran akan diverifikasi secara resmi dari server pada detail pesanan Anda.</p>
+    <div class="code">{escaped_code}</div>
+    {action_button}
+    <p class="hint">Jika aplikasi tidak terbuka otomatis, tutup jendela browser ini (ikon X) lalu tekan "Periksa Status Pembayaran" pada detail pesanan.</p>
+  </div>
+  {auto_redirect_script}
+</body>
+</html>"""
+
+    return Response(page_html, status=200, mimetype="text/html; charset=utf-8")
 
 
 # ---------- MIDTRANS PAYMENT NOTIFICATION (WEBHOOK) ----------

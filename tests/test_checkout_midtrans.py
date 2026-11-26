@@ -1434,6 +1434,109 @@ class CheckoutMidtransTestCase(unittest.TestCase):
             self.assertEqual(b_paid.status, "paid")
             self.assertEqual(b_paid.paid_at, prev_paid_at)
 
+    def test_mobile_return_url_and_payment_return_bridge_security(self):
+        self.app.config["FRONTEND_URL"] = "http://localhost:3000"
+        captured = []
+
+        def fake_urlopen(req, timeout=15):
+            captured.append(json.loads(req.data.decode("utf-8")))
+            return _DummyHTTPResponse(
+                {
+                    "token": "snap-mobile-cb-tok",
+                    "redirect_url": "https://app.sandbox.midtrans.com/snap/v4/redirection/snap-mobile-cb-tok",
+                },
+                status=201,
+            )
+
+        with patch("app.modules.ticket.checkout_routes.urllib.request.urlopen", side_effect=fake_urlopen):
+            # 1) Native Expo Go deep link -> routed via reachable backend /api/checkout/payment/return bridge
+            res_native = self.client.post(
+                "/api/checkout",
+                base_url="http://10.0.2.2:5000",
+                json={
+                    "event_id": self.event_id,
+                    "ticket_type_id": self.ticket_type_id,
+                    "quantity": 1,
+                    "buyer_name": "Mobile Native Buyer",
+                    "buyer_email": "mobile.native@example.com",
+                    "buyer_phone": "081200001122",
+                    "payment_method": "qris",
+                    "return_url": "exp://192.168.1.4:8081/--/payment/finish",
+                },
+            )
+            self.assertEqual(res_native.status_code, 201)
+            code_native = res_native.get_json()["data"]["booking"]["booking_code"]
+            cb_native = captured[-1]["callbacks"]["finish"]
+            self.assertTrue(
+                cb_native.startswith("http://10.0.2.2:5000/api/checkout/payment/return?"),
+                cb_native,
+            )
+            self.assertIn(f"booking_code={code_native}", cb_native)
+            self.assertIn("app_url=exp%3A%2F%2F192.168.1.4%3A8081", cb_native)
+
+            # 2) Expo Web localhost:8081 return_url -> directly used as callback
+            res_web = self.client.post(
+                "/api/checkout",
+                json={
+                    "event_id": self.event_id,
+                    "ticket_type_id": self.ticket_type_id,
+                    "quantity": 1,
+                    "buyer_name": "Expo Web Buyer",
+                    "buyer_email": "expo.web@example.com",
+                    "buyer_phone": "081200001123",
+                    "payment_method": "virtual_account",
+                    "return_url": "http://localhost:8081/payment/finish",
+                },
+            )
+            self.assertEqual(res_web.status_code, 201)
+            code_web = res_web.get_json()["data"]["booking"]["booking_code"]
+            self.assertEqual(
+                captured[-1]["callbacks"]["finish"],
+                f"http://localhost:8081/payment/finish?booking_code={code_web}",
+            )
+
+            # 3) Untrusted external open-redirect return_url -> safely falls back to FRONTEND_URL
+            res_evil = self.client.post(
+                "/api/checkout",
+                json={
+                    "event_id": self.event_id,
+                    "ticket_type_id": self.ticket_type_id,
+                    "quantity": 1,
+                    "buyer_name": "Evil Redirect Buyer",
+                    "buyer_email": "evil.cb@example.com",
+                    "buyer_phone": "081200001124",
+                    "payment_method": "qris",
+                    "return_url": "https://evil.example.com/phish",
+                },
+            )
+            self.assertEqual(res_evil.status_code, 201)
+            code_evil = res_evil.get_json()["data"]["booking"]["booking_code"]
+            self.assertEqual(
+                captured[-1]["callbacks"]["finish"],
+                f"http://localhost:3000/payment/finish?booking_code={code_evil}",
+            )
+
+        # 4) GET /api/checkout/payment/return returns 200 HTML with safe app link and never mutates booking status
+        bridge_res = self.client.get(
+            f"/api/checkout/payment/return?booking_code={code_native}"
+            f"&app_url=exp%3A%2F%2F192.168.1.4%3A8081%2F--%2Fpayment%2Ffinish"
+            f"&transaction_status=settlement"
+        )
+        self.assertEqual(bridge_res.status_code, 200)
+        body = bridge_res.get_data(as_text=True)
+        self.assertIn(code_native, body)
+        self.assertIn("exp://192.168.1.4:8081/--/payment/finish", body)
+        with self.app.app_context():
+            b_still_pending = Booking.query.filter_by(booking_code=code_native).first()
+            self.assertEqual(b_still_pending.status, "pending_payment")
+
+        # 5) Bridge ignores unsafe javascript: or external app_url
+        bridge_evil = self.client.get(
+            f"/api/checkout/payment/return?booking_code={code_native}&app_url=javascript:alert(1)"
+        )
+        self.assertEqual(bridge_evil.status_code, 200)
+        self.assertNotIn("javascript:alert", bridge_evil.get_data(as_text=True))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -28,6 +28,13 @@ class CheckoutSchema(Schema):
         validate=validate.OneOf(["transfer_bank", "virtual_account", "qris"])
     )
 
+    # Opsional: URL kembali klien (Expo Web http://... atau deep link Mobile exp:// / ticketwavemobile://)
+    return_url = fields.Str(
+        required=False,
+        allow_none=True,
+        validate=validate.Length(max=512),
+    )
+
 
 class BookingDetailSchema(Schema):
     """Schema untuk get booking detail"""
