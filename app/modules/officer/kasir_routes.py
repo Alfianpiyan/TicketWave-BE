@@ -1,79 +1,118 @@
 """
-Kasir Routes - Endpoint untuk penjualan tiket offline & registrasi petugas baru.
+Kasir Routes - Endpoint untuk manajemen tim petugas/kasir oleh Manager Agency.
 Akses:
 - Hanya bisa diakses oleh role officer yang is_manager=True (Manager Agency).
 - Tidak bisa diakses oleh officer biasa atau user.
 """
 
-from datetime import datetime, timedelta, timezone
-from flask import Blueprint, current_app, request
-from flask_jwt_extended import get_jwt_identity, jwt_required
-from marshmallow import ValidationError
+from flask import Blueprint, request
+from flask_jwt_extended import jwt_required
 
 from app.config.extensions import db
-from app.models.event import Event
-from app.models.ticket import Ticket
-from app.models.ticket_type import TicketType
+from app.models.agency import Agency
 from app.models.user import User
-from app.modules.auth.schema import RegisterSchema
-from app.utils.email_service import send_email, is_smtp_configured
+from app.utils.decorators import role_required
 from app.utils.responses import error_response, success_response
 
 kasir_bp = Blueprint("kasir", __name__)
 
 
-def _backend_base_url():
-    return request.host_url.rstrip("/") if request.host_url else "http://localhost:5000"
+@kasir_bp.get("/staff")
+@jwt_required()
+@role_required("officer")
+def list_agency_staff(current_user):
+    """Daftar seluruh akun petugas/kasir yang terikat ke agency milik officer/manager."""
+    agency_id = current_user.effective_agency_id
+    if not agency_id:
+        return success_response(
+            {"agency": None, "items": []},
+            "Akun petugas belum terhubung ke agency.",
+        )
+
+    agency = Agency.query.get(agency_id)
+    if not agency:
+        return error_response("Agensi tidak ditemukan", status_code=404)
+
+    serialized = agency.to_dict(include_officers=True)
+    return success_response(
+        {
+            "agency": {
+                "id": agency.id,
+                "name": agency.name,
+                "pic_name": agency.pic_name,
+            },
+            "items": serialized.get("officers", []),
+        },
+        "Daftar petugas agensi berhasil diambil",
+    )
 
 
 @kasir_bp.post("/register-kasir")
 @jwt_required()
-def register_new_kasir():
+@role_required("officer")
+def register_new_kasir(current_user):
     """
-    Endpoint khusus Manager Agency untuk mendaftar akun Petugas (Officer) baru.
+    Endpoint khusus Manager Agency untuk mendaftarkan akun Petugas/Kasir (Officer) baru
+    di bawah agency yang sama.
     """
-    # Cek role: hanya manager boleh
-    current_user_id = get_jwt_identity()
-    user = User.query.get(int(current_user_id))
+    if not current_user.is_manager:
+        return error_response(
+            "Akses ditolak. Hanya Manager Agency yang bisa mendaftarkan petugas.",
+            status_code=403,
+        )
 
-    if not user or not user.is_manager:
-        return error_response("Akses ditolak. Hanya Manager Agency yang bisa mendaftar petugas.", status_code=403)
+    agency_id = current_user.effective_agency_id
+    if not agency_id:
+        return error_response(
+            "Akun Manager Anda belum terhubung ke agency mana pun.",
+            status_code=400,
+        )
+
+    agency = Agency.query.get(agency_id)
+    if not agency:
+        return error_response("Agensi tidak ditemukan.", status_code=404)
 
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
-        return error_response("Invalid JSON payload", status_code=400)
+        return error_response("Payload JSON tidak valid", status_code=400)
 
-    try:
-        schema = RegisterSchema()
-        data = schema.load(payload)
-    except ValidationError as err:
-        return error_response("Validation failed", errors=err.messages, status_code=400)
+    name = str(payload.get("name") or "").strip()
+    email = str(payload.get("email") or "").strip().lower()
+    password = str(payload.get("password") or "")
+    raw_phone = payload.get("phone")
+    phone = str(raw_phone).strip() if raw_phone is not None else ""
+    phone = phone or None
 
-    # Normalisasi email
-    email_norm = data["email"].strip().lower()
+    if len(name) < 2 or len(name) > 120:
+        return error_response("Nama petugas harus 2–120 karakter", status_code=422)
+    if not email or "@" not in email or "." not in email.split("@")[-1]:
+        return error_response("Format email tidak valid", status_code=422)
+    if len(password) < 6:
+        return error_response("Password minimal 6 karakter", status_code=422)
+    if phone is not None and (len(phone) < 8 or len(phone) > 20):
+        return error_response("Nomor telepon harus 8–20 karakter", status_code=422)
 
-    # Cek apakah user sudah terdaftar
-    if User.query.filter_by(email=email_norm).first():
-        return error_response("Email already registered", status_code=409)
+    if User.query.filter_by(email=email).first():
+        return error_response("Email sudah terdaftar", status_code=409)
+    if phone is not None and User.query.filter_by(phone=phone).first():
+        return error_response("Nomor telepon sudah terdaftar", status_code=409)
 
-    # Buat user baru dengan role officer dan agency_id dari manager
     new_user = User(
-        name=data["name"].strip(),
-        email=email_norm,
-        phone=data["phone"].strip(),
-        role="user",  # Akan diubah menjadi officer atau biarkan admin atur
-        agency_id=user.agency_id,  # Menagih agensi manager
-        email_verified=True,  # Auto-verified karena ini internal
+        name=name,
+        email=email,
+        phone=phone,
+        role="officer",
+        is_manager=False,
+        agency_id=agency.id,
+        email_verified=True,
     )
-    new_user.set_password(data["password"])
+    new_user.set_password(password)
 
     db.session.add(new_user)
     db.session.commit()
 
     return success_response(
-        {
-            "user": new_user.to_dict(),
-            "message": "Akun petugas berhasil didaftarkan. Petugas tersebut dapat login dan membuat event untuk agensi ini."
-        },
-        status_code=201
+        {"user": new_user.to_dict()},
+        "Akun petugas berhasil didaftarkan untuk agensi ini.",
+        status_code=201,
     )

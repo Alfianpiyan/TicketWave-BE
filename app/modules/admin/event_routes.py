@@ -49,24 +49,28 @@ def create_event(current_user):
 
     # Logika Otoritas & Pembatasan
     target_agency_id = data["agency_id"]
-    
+
+    agency = Agency.query.get(target_agency_id)
+    if not agency:
+        return error_response("Agency tidak ditemukan", status_code=404)
+
     if current_user.role == "officer":
         if not current_user.is_manager:
             return error_response("Hanya Manager Agency yang bisa membuat event", status_code=403)
-        if current_user.agency_id != target_agency_id:
+        if current_user.effective_agency_id != target_agency_id:
             return error_response("Anda hanya bisa membuat event untuk agensi Anda sendiri", status_code=403)
 
-    # Logika: 1 Agensi 1 Event Aktif (Non-Finished/Non-Archived)
-    active_event = Event.query.filter(
-        Event.agency_id == target_agency_id,
-        Event.status.notin_(["finished", "archived"])
-    ).first()
-    
-    if active_event:
-        return error_response(
-            f"Agensi masih memiliki event aktif: '{active_event.name}'. Selesaikan event tersebut terlebih dahulu.",
-            status_code=409
-        )
+        # Logika: 1 Agensi 1 Event Aktif (Non-Finished/Non-Archived) untuk pembuatan oleh Manager Agency
+        active_event = Event.query.filter(
+            Event.agency_id == target_agency_id,
+            Event.status.notin_(["finished", "archived"]),
+        ).first()
+
+        if active_event:
+            return error_response(
+                f"Agensi masih memiliki event aktif: '{active_event.name}'. Selesaikan event tersebut terlebih dahulu.",
+                status_code=409,
+            )
 
     # Buat event
     event = Event(
@@ -140,11 +144,11 @@ def create_event(current_user):
 # ---------- READ (list events with filters) ----------
 @event_bp.get("")
 @jwt_required()
-@role_required("admin")
+@role_required(["admin", "officer"])
 def get_events(current_user):
     """
     List event dengan filter:
-    - agency_id: filter by agency
+    - agency_id: filter by agency (otomatis dikunci ke agency milik officer jika role=officer)
     - status: filter by status
     - event_type: filter by single/festival
     - city: filter by city
@@ -157,6 +161,18 @@ def get_events(current_user):
     search = request.args.get("search", "").strip()
     page = request.args.get("page", 1, type=int)
     per_page = request.args.get("per_page", 10, type=int)
+
+    if current_user.role == "officer":
+        officer_agency_id = current_user.effective_agency_id
+        if not officer_agency_id:
+            return success_response({
+                "items": [],
+                "page": page,
+                "per_page": per_page,
+                "total_items": 0,
+                "total_pages": 0,
+            }, "Daftar event agensi berhasil diambil")
+        agency_id = officer_agency_id
 
     query = Event.query.order_by(Event.created_at.desc())
 
@@ -190,7 +206,7 @@ def get_events(current_user):
 # ---------- READ (detail) ----------
 @event_bp.get("/<int:event_id>")
 @jwt_required()
-@role_required("admin")
+@role_required(["admin", "officer"])
 def get_event_detail(event_id, current_user):
     """
     Detail event lengkap dengan:
@@ -201,6 +217,9 @@ def get_event_detail(event_id, current_user):
     event = Event.query.get(event_id)
     if not event:
         return error_response("Event tidak ditemukan", status_code=404)
+
+    if current_user.role == "officer" and event.agency_id != current_user.effective_agency_id:
+        return error_response("Anda tidak memiliki akses ke event agensi lain", status_code=403)
 
     data = event.to_dict(include_artists=True)
 
@@ -216,7 +235,7 @@ def get_event_detail(event_id, current_user):
 # ---------- UPDATE EVENT ----------
 @event_bp.put("/<int:event_id>")
 @jwt_required()
-@role_required("admin")
+@role_required(["admin", "officer"])
 def update_event(event_id, current_user):
     """
     Update info event (partial update).
@@ -225,6 +244,10 @@ def update_event(event_id, current_user):
     event = Event.query.get(event_id)
     if not event:
         return error_response("Event tidak ditemukan", status_code=404)
+
+    if current_user.role == "officer":
+        if not current_user.is_manager or event.agency_id != current_user.effective_agency_id:
+            return error_response("Hanya Manager Agency terkait yang bisa memperbarui event ini", status_code=403)
 
     payload = request.get_json(silent=True) or {}
 
@@ -320,7 +343,7 @@ def upload_event_banner(event_id, current_user):
 # ---------- UPDATE STATUS EVENT ----------
 @event_bp.patch("/<int:event_id>/status")
 @jwt_required()
-@role_required("admin")
+@role_required(["admin", "officer"])
 def update_event_status(event_id, current_user):
     """
     Transisi status event.
@@ -329,6 +352,10 @@ def update_event_status(event_id, current_user):
     event = Event.query.get(event_id)
     if not event:
         return error_response("Event tidak ditemukan", status_code=404)
+
+    if current_user.role == "officer":
+        if not current_user.is_manager or event.agency_id != current_user.effective_agency_id:
+            return error_response("Hanya Manager Agency terkait yang bisa mengubah status event ini", status_code=403)
 
     payload = request.get_json(silent=True) or {}
 

@@ -17,6 +17,12 @@ class User(db.Model):
     phone = db.Column(db.String(20), unique=True, nullable=True)  # unique biar bisa login pakai phone
     password_hash = db.Column(db.String(255), nullable=False)  # wajib, auth sudah jalan
     role = db.Column(db.String(20), nullable=False, default="user")  # admin | officer | user
+    is_manager = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text("0"))
+    agency_id = db.Column(
+        db.Integer,
+        db.ForeignKey("agencies.id", use_alter=True, name="fk_users_agency_id"),
+        nullable=True,
+    )
     
     email_verified = db.Column(db.Boolean, nullable=False, default=False)  # email verification flag
     email_verification_token = db.Column(db.String(255), nullable=True)  # token untuk verifikasi email
@@ -27,16 +33,35 @@ class User(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
-    # relasi: satu user (role=officer) -> satu agency
-    agency = db.relationship("Agency", back_populates="officer", uselist=False)
+    # relasi: satu user (role=officer) -> satu agency (via agencies.officer_id)
+    agency = db.relationship(
+        "Agency",
+        foreign_keys="Agency.officer_id",
+        back_populates="officer",
+        uselist=False,
+    )
+    # relasi: banyak petugas/kasir terikat ke satu agency (via users.agency_id)
+    assigned_agency = db.relationship(
+        "Agency",
+        foreign_keys=[agency_id],
+        back_populates="officers",
+    )
+
+    @property
+    def effective_agency_id(self):
+        return self.agency_id or (self.agency.id if self.agency else None)
 
     def to_dict(self):
+        linked_agency = self.assigned_agency or self.agency
         return {
             "id": self.id,
             "name": self.name,
             "email": self.email,
             "phone": self.phone,
             "role": self.role,
+            "is_manager": bool(self.is_manager),
+            "agency_id": self.agency_id or (linked_agency.id if linked_agency else None),
+            "agency_name": linked_agency.name if linked_agency else None,
             "email_verified": self.email_verified,
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }

@@ -81,7 +81,7 @@ def get_agency_detail(agency_id, current_user):
     if not agency:
         return error_response("Agensi tidak ditemukan", status_code=404)
 
-    return success_response(agency.to_dict(), "Detail agensi berhasil diambil")
+    return success_response(agency.to_dict(include_officers=True), "Detail agensi berhasil diambil")
 
 
 # ---------- UPDATE ----------
@@ -157,54 +157,84 @@ def delete_agency(agency_id, current_user):
             status_code=409,
         )
 
+    for member in list(agency.officers or []):
+        member.agency_id = None
+    agency.officer_id = None
+    db.session.flush()
+
     db.session.delete(agency)
     db.session.commit()
 
     return success_response(None, "Agensi berhasil dihapus")
 
 
-# ---------- CREATE MANAGER AKUN UNTUK AGENCY ----------
+# ---------- CREATE MANAGER / OFFICER AKUN UNTUK AGENCY ----------
 @agency_bp.post("/<int:agency_id>/manager")
 @jwt_required()
+@role_required("admin")
 def create_manager_for_agency(agency_id, current_user):
     """
-    Endpoint khusus Admin untuk membuat akun Manager (Officer) 
-    dan mengikotnya ke Agency tertentu.
+    Endpoint khusus Admin untuk membuat akun Manager / Petugas (Officer)
+    dan menghubungkannya ke Agency tertentu.
     """
     from app.models.user import User
-    
-    # Cek otoritas
-    if current_user.role != "admin":
-         return error_response("Akses ditolak. Hanya Admin yang bisa mendaftarkan Manager.", status_code=403)
-    
-    # Validasi payload
+
+    agency = Agency.query.get(agency_id)
+    if not agency:
+        return error_response("Agensi tidak ditemukan", status_code=404)
+
     payload = request.get_json(silent=True)
-    if not payload or not payload.get("name") or not payload.get("email") or not payload.get("password"):
-        return error_response("Data tidak lengkap (name, email, password wajib)", status_code=400)
+    if not isinstance(payload, dict):
+        return error_response("Payload JSON tidak valid", status_code=400)
 
-    # Cek email sudah terdaftar
-    if User.query.filter_by(email=payload["email"]).first():
+    name = str(payload.get("name") or "").strip()
+    email = str(payload.get("email") or "").strip().lower()
+    password = str(payload.get("password") or "")
+    raw_phone = payload.get("phone")
+    phone = str(raw_phone).strip() if raw_phone is not None else ""
+    phone = phone or None
+
+    if len(name) < 2 or len(name) > 120:
+        return error_response("Nama petugas harus 2–120 karakter", status_code=422)
+    if not email or "@" not in email or "." not in email.split("@")[-1]:
+        return error_response("Format email tidak valid", status_code=422)
+    if len(password) < 6:
+        return error_response("Password minimal 6 karakter", status_code=422)
+    if phone is not None and (len(phone) < 8 or len(phone) > 20):
+        return error_response("Nomor telepon harus 8–20 karakter", status_code=422)
+
+    if User.query.filter_by(email=email).first():
         return error_response("Email sudah terdaftar", status_code=409)
+    if phone is not None and User.query.filter_by(phone=phone).first():
+        return error_response("Nomor telepon sudah terdaftar", status_code=409)
 
-    # Buat user baru dengan role Officer dan is_manager=True
+    is_manager = bool(payload.get("is_manager", True))
+
     new_user = User(
-        name=payload["name"],
-        email=payload["email"].strip().lower(),
-        phone=payload.get("phone"),
+        name=name,
+        email=email,
+        phone=phone,
         role="officer",
-        is_manager=True,
-        agency_id=agency_id,
-        email_verified=True
+        is_manager=is_manager,
+        agency_id=agency.id,
+        email_verified=True,
     )
-    new_user.set_password(payload["password"])
+    new_user.set_password(password)
 
     db.session.add(new_user)
+    db.session.flush()
+
+    if agency.officer_id is None:
+        agency.officer_id = new_user.id
+
     db.session.commit()
 
+    role_label = "Manager Agency" if is_manager else "Petugas Lapangan"
     return success_response(
         {
             "user": new_user.to_dict(),
-            "message": "Akun Manager berhasil dibuat dan terikat ke agency ini."
+            "agency": agency.to_dict(include_officers=True),
         },
-        status_code=201
+        f"Akun {role_label} berhasil dibuat dan terhubung ke agency ini.",
+        status_code=201,
     )
