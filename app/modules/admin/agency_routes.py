@@ -161,3 +161,50 @@ def delete_agency(agency_id, current_user):
     db.session.commit()
 
     return success_response(None, "Agensi berhasil dihapus")
+
+
+# ---------- CREATE MANAGER AKUN UNTUK AGENCY ----------
+@agency_bp.post("/<int:agency_id>/manager")
+@jwt_required()
+def create_manager_for_agency(agency_id, current_user):
+    """
+    Endpoint khusus Admin untuk membuat akun Manager (Officer) 
+    dan mengikotnya ke Agency tertentu.
+    """
+    from app.models.user import User
+    
+    # Cek otoritas
+    if current_user.role != "admin":
+         return error_response("Akses ditolak. Hanya Admin yang bisa mendaftarkan Manager.", status_code=403)
+    
+    # Validasi payload
+    payload = request.get_json(silent=True)
+    if not payload or not payload.get("name") or not payload.get("email") or not payload.get("password"):
+        return error_response("Data tidak lengkap (name, email, password wajib)", status_code=400)
+
+    # Cek email sudah terdaftar
+    if User.query.filter_by(email=payload["email"]).first():
+        return error_response("Email sudah terdaftar", status_code=409)
+
+    # Buat user baru dengan role Officer dan is_manager=True
+    new_user = User(
+        name=payload["name"],
+        email=payload["email"].strip().lower(),
+        phone=payload.get("phone"),
+        role="officer",
+        is_manager=True,
+        agency_id=agency_id,
+        email_verified=True
+    )
+    new_user.set_password(payload["password"])
+
+    db.session.add(new_user)
+    db.session.commit()
+
+    return success_response(
+        {
+            "user": new_user.to_dict(),
+            "message": "Akun Manager berhasil dibuat dan terikat ke agency ini."
+        },
+        status_code=201
+    )

@@ -92,3 +92,4 @@ class User(db.Model):
         self.set_password(new_password)
         self.password_reset_token = None
         self.password_reset_token_expires = None
+

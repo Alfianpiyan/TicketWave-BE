@@ -30,11 +30,15 @@ event_bp = Blueprint("event", __name__)
 # ---------- CREATE EVENT ----------
 @event_bp.post("")
 @jwt_required()
-@role_required("admin")
+@role_required(["admin", "officer"])
 def create_event(current_user):
     """
     Buat event baru (single atau festival).
     Support nested create: ticket_types + phases sekaligus (opsional).
+    Pengecekan: 
+    - Admin bebas buat.
+    - Officer wajib is_manager=True dan hanya untuk agensinya sendiri.
+    - Hanya boleh 1 event aktif dalam satu waktu untuk agensi tersebut.
     """
     payload = request.get_json(silent=True) or {}
 
@@ -43,14 +47,30 @@ def create_event(current_user):
     except ValidationError as err:
         return error_response("Data tidak valid", errors=err.messages, status_code=422)
 
-    # Cek agency exist
-    agency = Agency.query.get(data["agency_id"])
-    if not agency:
-        return error_response("Agency tidak ditemukan", status_code=404)
+    # Logika Otoritas & Pembatasan
+    target_agency_id = data["agency_id"]
+    
+    if current_user.role == "officer":
+        if not current_user.is_manager:
+            return error_response("Hanya Manager Agency yang bisa membuat event", status_code=403)
+        if current_user.agency_id != target_agency_id:
+            return error_response("Anda hanya bisa membuat event untuk agensi Anda sendiri", status_code=403)
+
+    # Logika: 1 Agensi 1 Event Aktif (Non-Finished/Non-Archived)
+    active_event = Event.query.filter(
+        Event.agency_id == target_agency_id,
+        Event.status.notin_(["finished", "archived"])
+    ).first()
+    
+    if active_event:
+        return error_response(
+            f"Agensi masih memiliki event aktif: '{active_event.name}'. Selesaikan event tersebut terlebih dahulu.",
+            status_code=409
+        )
 
     # Buat event
     event = Event(
-        agency_id=data["agency_id"],
+        agency_id=target_agency_id,
         event_type=data["event_type"],
         name=data["name"],
         venue=data["venue"],

@@ -28,7 +28,6 @@ def create_app(env=None):
     @jwt.token_in_blocklist_loader
     def check_if_token_revoked(jwt_header, jwt_payload):
         from app.models.revoked_token import RevokedToken
-
         jti = jwt_payload.get("jti")
         if not jti:
             return True
@@ -60,13 +59,6 @@ def create_app(env=None):
 
 
 def register_blueprints(app):
-    """
-    Prefix URL sengaja dibikin resource-based (bukan role-based),
-    contoh: /api/agencies -- BUKAN /api/admin/agencies.
-    Alasan: biar nama role (admin/officer/user) gak keliatan/ketebak dari
-    struktur endpoint publik. Pengecekan siapa yang boleh akses tetap
-    dilakukan di dalam kode (role_required decorator), bukan lewat penamaan URL.
-    """
     from app.modules.auth.routes import auth_bp
     from app.modules.admin.agency_routes import agency_bp
     from app.modules.admin.event_routes import event_bp
@@ -74,6 +66,7 @@ def register_blueprints(app):
     from app.modules.public.event_routes import public_event_bp
     from app.modules.ticket.checkout_routes import checkout_bp
     from app.modules.officer.scan_routes import scan_bp
+    from app.modules.officer.kasir_routes import kasir_bp
 
     app.register_blueprint(auth_bp, url_prefix="/api/auth")
     app.register_blueprint(agency_bp, url_prefix="/api/agencies")
@@ -81,6 +74,7 @@ def register_blueprints(app):
     app.register_blueprint(ticket_phase_bp, url_prefix="/api")
     app.register_blueprint(public_event_bp, url_prefix="/api/public/events")
     app.register_blueprint(checkout_bp, url_prefix="/api/checkout")
+    app.register_blueprint(kasir_bp, url_prefix="/api/kasir")
     app.register_blueprint(scan_bp, url_prefix="/api/scan")
 
     # blueprint lain nyusul pas modulnya udah dikerjain, pola sama (resource-based):
